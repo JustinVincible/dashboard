@@ -34,7 +34,23 @@
 
 <section id="tab-overview">
   <div class="grid">
-    <div class="card wide">
+    <div class="card wide" id="power-card">
+      <h2>power</h2>
+      <div class="power-row">
+        <canvas id="power-gauge" role="img" aria-label="Power gauge"></canvas>
+        <div class="power-main">
+          <div class="stats" id="power-stats"></div>
+          <div class="toolbar power-bar">
+            <span id="power-range"></span>
+            <span class="dim" id="power-energy"></span>
+          </div>
+          <div class="chart" id="chart-power"></div>
+        </div>
+      </div>
+      <div class="dim" id="power-notes"></div>
+    </div>
+
+    <div class="card wide" id="jobs-card">
       <h2>jobs <span class="dim" id="job-count"></span></h2>
       <div class="toolbar">
         <input id="filter" type="search" placeholder="filter by name, jobid, partition, node"
@@ -110,8 +126,6 @@
 
 <section id="tab-clusters" hidden>
   <div class="toolbar">
-    <span id="cl-range"></span>
-    <span class="spacer"></span>
     <span class="dim" id="cl-note"></span>
   </div>
   <div class="grid" id="cluster-cards"></div>
@@ -166,6 +180,7 @@
 </main>
 
 <script src="/vendor/uPlot.iife.min.js"></script>
+<script src="/static/gauge.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/town/iso/footprints.js"></script>
 <script src="/static/town/iso/art_base.js"></script>

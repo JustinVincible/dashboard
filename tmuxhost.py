@@ -30,7 +30,11 @@ from collector import (FS, Cluster, Job, Settings, Snapshot, ssh,
 
 # Wrappers to descend through when looking for the process that IS the job.
 # A pane sitting at one of these and nothing else is idle, not a run.
-SHELLS = "bash sh zsh fish tcsh csh ksh dash tmux screen su sudo login"
+SHELLS = "bash sh zsh fish tcsh csh ksh dash tmux screen su sudo login timeout"
+
+# The far end of a pipe, not the run feeding it. Only reported as the job when
+# nothing else is running in the pane.
+PLUMBING = "tee cat tail head grep sed awk gawk mawk tr ts"
 
 # Things someone is using, not running. Without this the table fills up with
 # every pane holding an editor or a pager.
@@ -125,12 +129,17 @@ def build_script(metric_re: str, points: int, want_gpu: bool, want_logs: bool) -
         # (~/.local/bin, miniconda) is invisible unless the PATH names it.
         'PATH="$PATH:$HOME/.local/bin"\n'
         'SH_=" ' + SHELLS + ' "\n'
+        'PLUMB_=" ' + PLUMBING + ' "\n'
         'SKIP_=" ' + NOT_JOBS + ' "\n'
         # The job is the shallowest non-shell process at or under the pane.
         # `tmux new-window python train.py` makes the pane process the job
         # itself; an interactive pane wraps it in a login shell, and `sudo` or
         # `env` can add more layers. Descend through those, stop at the first
-        # thing that is actually running.
+        # thing that is actually running. Every shell at a level is searched,
+        # because `run.sh | tee log` puts the run under one and tee beside it.
+        # An ssh or git that a script calls in passing is stepped over too.
+        # With no such process, the pane is a script that is waiting: report its
+        # tee, else the shell that owns the sleep, both of which keep their pid.
         'job_of() {\n'
         '  cur=$1; d=0\n'
         '  c=$(cat /proc/$cur/comm 2>/dev/null)\n'
@@ -138,20 +147,23 @@ def build_script(metric_re: str, points: int, want_gpu: bool, want_logs: bool) -
         '    *" $c "*) ;;\n'
         '    *) [ -n "$c" ] && { echo "$cur"; return 0; } ;;\n'
         '  esac\n'
-        '  while [ $d -lt 8 ]; do\n'
-        '    kids=$(pgrep -P "$cur" 2>/dev/null) || return 0\n'
-        '    [ -z "$kids" ] && return 0\n'
+        '  level=$1; plumb=""; waiter=""\n'
+        '  while [ -n "$level" ] && [ $d -lt 8 ]; do\n'
         '    nxt=""\n'
-        '    for k in $kids; do\n'
-        '      c=$(cat /proc/$k/comm 2>/dev/null)\n'
-        '      case "$SH_" in\n'
-        '        *" $c "*) [ -z "$nxt" ] && nxt=$k ;;\n'
-        '        *) [ -n "$c" ] && { echo "$k"; return 0; } ;;\n'
-        '      esac\n'
+        '    for q in $level; do\n'
+        '      for k in $(pgrep -P "$q" 2>/dev/null); do\n'
+        '        c=$(cat /proc/$k/comm 2>/dev/null)\n'
+        '        [ -z "$c" ] && continue\n'
+        '        case "$SH_" in *" $c "*) nxt="$nxt $k"; continue ;; esac\n'
+        '        case "$PLUMB_" in *" $c "*) plumb=${plumb:-$k}; continue ;; esac\n'
+        '        case "$SKIP_" in *" $c "*) continue ;; esac\n'
+        '        [ "$c" = sleep ] && { waiter=${waiter:-$q}; continue; }\n'
+        '        echo "$k"; return 0\n'
+        '      done\n'
         '    done\n'
-        '    [ -z "$nxt" ] && return 0\n'
-        '    cur=$nxt; d=$((d+1))\n'
+        '    level=$nxt; d=$((d+1))\n'
         '  done\n'
+        '  echo "${plumb:-$waiter}"\n'
         '}\n'
         # A run's GPU memory shows up under its dataloader workers and its
         # torchrun children, not under the pid we call the job.
@@ -260,6 +272,13 @@ def parse_cpu_watts(lines: list) -> float | None:
         return None
     de = e2 - e1 if e2 >= e1 else e2 + wrap - e1
     return round(de / 1e6 / dt, 1)
+
+
+def board_watts(gpus: dict) -> float | None:
+    """Draw of every card in the box, idle ones too. None unless all reported,
+    so a card answering [N/A] never reads as one drawing nothing."""
+    w = [g[3] for g in gpus.values()]
+    return round(sum(w), 1) if w and None not in w else None
 
 
 def _num(x: str) -> int:
@@ -386,7 +405,8 @@ def parse(cl: Cluster, st: Settings, out: str, want_gpu: bool = True,
     # do not render that as "nothing running".
     warn = "" if jobs or not err else err.splitlines()[0][:120]
     return Snapshot(cl.name, True, jobs, [], now, warn=warn,
-                    cpu_watts=parse_cpu_watts(sections["CPU"]))
+                    cpu_watts=parse_cpu_watts(sections["CPU"]),
+                    gpu_watts=board_watts(gpus))
 
 
 # --------------------------------------------------------------- log tail --

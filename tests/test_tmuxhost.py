@@ -248,3 +248,65 @@ def test_cpu_watts_unreadable():
 def test_script_finds_a_per_user_tmux_on_a_bare_ssh_path():
     script = tmuxhost.build_script("loss", 20, False, False)
     assert script.splitlines()[0] == 'PATH="$PATH:$HOME/.local/bin"'
+
+
+# ---------------------------------------------- picking the job in a pane --
+
+def _job_comm(tmp_path, command):
+    """Run `command` under bash as a pane would, and return the comm (and
+    whether it is the pane's own shell) of the process `job_of` picks."""
+    import os
+    import signal
+    import subprocess
+    import time
+
+    script = tmuxhost.build_script("loss", 10, False, False)
+    prelude = script[:script.index('echo "@@NOW"')]
+    p = subprocess.Popen(["bash", "-c", command], cwd=tmp_path,
+                         stdout=subprocess.DEVNULL, start_new_session=True)
+    try:
+        time.sleep(0.7)
+        pid = subprocess.run(["bash", "-c", prelude + f"job_of {p.pid}"],
+                             capture_output=True, text=True).stdout.strip()
+        if not pid:
+            return "", False
+        with open(f"/proc/{pid}/comm") as f:
+            return f.read().strip(), int(pid) == p.pid
+    finally:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+
+
+def test_job_behind_a_script_piped_to_tee(tmp_path):
+    (tmp_path / "inner.sh").write_text("python3 -c 'import time; time.sleep(30)'; true\n")
+    (tmp_path / "run.sh").write_text("bash inner.sh; true\n")
+    comm, _ = _job_comm(tmp_path, "bash run.sh 2>&1 | tee out.log; true")
+    assert comm.startswith("python")
+
+
+def test_script_with_only_tee_is_still_a_job(tmp_path):
+    (tmp_path / "guard.sh").write_text("while true; do sleep 30; done\n")
+    comm, _ = _job_comm(tmp_path, "bash guard.sh | tee out.log; true")
+    assert comm == "tee"
+
+
+def test_waiting_loop_is_the_shell_not_its_sleep(tmp_path):
+    """Each sleep has a new pid, so picking it would log a new run every poll."""
+    comm, own = _job_comm(tmp_path, "while true; do sleep 30; done")
+    assert (comm, own) == ("bash", True)
+
+
+def test_a_guard_polling_over_ssh_stays_its_tee(tmp_path):
+    """`timeout 60 ssh ...` lasts seconds; it must not replace the guard's row."""
+    fake = tmp_path / "ssh"      # run directly, a script's comm is its file name
+    fake.write_text("#!/bin/bash\nsleep 30; true\n")
+    fake.chmod(0o755)
+    (tmp_path / "guard.sh").write_text("timeout 60 ./ssh 30; true\n")
+    comm, _ = _job_comm(tmp_path, "bash guard.sh | tee out.log; true")
+    assert comm == "tee"
+
+
+def test_board_watts_counts_idle_cards_and_refuses_a_partial_sum():
+    assert tmuxhost.board_watts({"a": (0, 0, 1, 15.5, "x"), "b": (1, 99, 1, 300.0, "x")}) == 315.5
+    assert tmuxhost.board_watts({"a": (0, 0, 1, None, "x"), "b": (1, 99, 1, 300.0, "x")}) is None
+    assert tmuxhost.board_watts({}) is None

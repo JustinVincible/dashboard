@@ -71,6 +71,15 @@ CREATE TABLE IF NOT EXISTS cluster_samples (
 );
 CREATE INDEX IF NOT EXISTS ix_cluster_samples_ts ON cluster_samples(ts);
 
+-- Whole-machine draw of a workstation: every card, busy or idle, plus the CPU
+-- package. Either is NULL when the host cannot report it. `n` is as above.
+CREATE TABLE IF NOT EXISTS host_power (
+  ts INTEGER NOT NULL, cluster TEXT NOT NULL,
+  gpu_w REAL, cpu_w REAL,
+  n INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (ts, cluster)
+);
+
 CREATE TABLE IF NOT EXISTS alerts (
   key TEXT PRIMARY KEY, kind TEXT, cluster TEXT, jid TEXT, msg TEXT,
   first_seen INTEGER, last_seen INTEGER, acked INTEGER DEFAULT 0,
@@ -194,6 +203,10 @@ def write_snapshot(conn: sqlite3.Connection, snap) -> None:
 
         # getattr, not attribute access: tests hand this a narrow namedtuple
         # standing in for a Snapshot.
+        gpu_w, cpu_w = getattr(snap, "gpu_watts", None), getattr(snap, "cpu_watts", None)
+        if gpu_w is not None or cpu_w is not None:
+            conn.execute("INSERT OR REPLACE INTO host_power (ts,cluster,gpu_w,cpu_w) "
+                         "VALUES (?,?,?,?)", (ts, snap.cluster, gpu_w, cpu_w))
         for part, c in (getattr(snap, "cluster_stats", None) or {}).items():
             conn.execute(
                 "INSERT OR REPLACE INTO cluster_samples (ts,cluster,partition,"
@@ -433,6 +446,7 @@ def rollup(conn: sqlite3.Connection, keep_days: int = RAW_KEEP_DAYS) -> int:
         n = conn.execute("SELECT changes() c").fetchone()["c"]
         conn.execute("DELETE FROM samples WHERE ts < ?", (cutoff,))
         _rollup_clusters(conn, cutoff)
+        _rollup_host_power(conn, cutoff)
         conn.commit()
     return n
 
@@ -476,12 +490,28 @@ def _rollup_clusters(conn: sqlite3.Connection, cutoff: int) -> None:
                               "n", "gpu_models")) for r in rows])
 
 
+def _rollup_host_power(conn: sqlite3.Connection, cutoff: int) -> None:
+    """Fold host_power older than the cutoff into hourly means, in place. Each
+    column averages over the samples that had it, so a CPU sensor that appears
+    mid-hour is not diluted by the polls before it."""
+    rows = conn.execute(
+        """SELECT ts/3600*3600 AS hour, cluster,
+                  SUM(gpu_w*n)/SUM(CASE WHEN gpu_w IS NOT NULL THEN n END) AS gpu_w,
+                  SUM(cpu_w*n)/SUM(CASE WHEN cpu_w IS NOT NULL THEN n END) AS cpu_w,
+                  SUM(n) AS n
+           FROM host_power WHERE ts < ? GROUP BY hour, cluster""", (cutoff,)).fetchall()
+    conn.execute("DELETE FROM host_power WHERE ts < ?", (cutoff,))
+    conn.executemany("INSERT INTO host_power (ts,cluster,gpu_w,cpu_w,n) VALUES (?,?,?,?,?)",
+                     [tuple(r) for r in rows])
+
+
 def prune(conn: sqlite3.Connection, keep_days: int = 90) -> None:
     cutoff = int(time.time()) - keep_days * 86400
     with _lock:
         conn.execute("DELETE FROM samples WHERE ts < ?", (cutoff,))
         conn.execute("DELETE FROM samples_hourly WHERE hour < ?", (cutoff,))
         conn.execute("DELETE FROM cluster_samples WHERE ts < ?", (cutoff,))
+        conn.execute("DELETE FROM host_power WHERE ts < ?", (cutoff,))
         conn.execute("DELETE FROM alerts WHERE cleared_at IS NOT NULL AND cleared_at < ?",
                      (cutoff,))
         conn.commit()

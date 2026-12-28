@@ -127,6 +127,11 @@ def energy(days: float = 7):
     return q(queries.energy, days, poller.st.price_per_kwh)
 
 
+@app.get("/api/power_history")
+def power_history(days: float = 1, bucket: int = 300):
+    return q(queries.power_history, days, bucket)
+
+
 @app.get("/api/mem_efficiency")
 def mem_efficiency(days: float = 30):
     return q(queries.mem_efficiency, days)

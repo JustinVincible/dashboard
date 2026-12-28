@@ -149,7 +149,7 @@ def load_config() -> Settings:
             name=c.get("name") or c["host"],
             host=c["host"],
             user=c["user"],
-            metrics=c.get("metrics") or Cluster.metrics.default_factory(),  # type: ignore[attr-defined]
+            metrics=c.get("metrics") or Cluster.__dataclass_fields__["metrics"].default_factory(),
             **{k: v for k, v in c.items()
                if k in ("kind", "connect_timeout", "command_timeout", "batch_mode",
                         "multiplex", "gpu", "gpu_timeout", "node_ssh", "ssh_opts",
@@ -205,9 +205,15 @@ def diagnose(rc: int, err: str, timed_out: bool, timeout: int) -> str:
     return f"ssh exited {rc}: {first[:160]}" if first else f"ssh exited {rc} with no output"
 
 
+LOCAL_HOST = "local"   # `host = "local"` runs the probe on this machine instead of over ssh
+
+
 def ssh(host: str, cmd: str, timeout: int = 30, opts=None) -> SSHResult:
     """Run one remote command. Always reports WHY it failed."""
-    argv = ["ssh"] + list(opts or ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]) + [host, cmd]
+    if host == LOCAL_HOST:
+        argv = ["bash", "-c", cmd]     # this machine: no ssh, no sshd needed
+    else:
+        argv = ["ssh"] + list(opts or ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]) + [host, cmd]
     if DEBUG:
         print(f"[debug] {' '.join(argv[:-1])} <script {len(cmd)}B>", file=sys.stderr)
     try:
@@ -658,6 +664,7 @@ class Snapshot:
     error: str = ""
     warn: str = ""
     cpu_watts: float | None = None                      # host CPU package draw (RAPL)
+    gpu_watts: float | None = None                      # every card in the host, busy or idle
     cluster_stats: dict = field(default_factory=dict)   # partition -> counts
     mem: dict = field(default_factory=dict)             # jid -> (req_mem, max_rss)
 

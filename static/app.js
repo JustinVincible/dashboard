@@ -79,7 +79,8 @@ function bar(pct, color) {
 
 const S = { live: null, sel: null, charts: {}, utilDays: 1, tab: "overview",
             filter: "", cmp: new Set(), cmpFilter: "", seriesPending: null,
-            tail: null, clDays: 1, cfg: null };
+            tail: null, cfg: null,
+            pw: { days: 1, at: 0, hist: null, en: null, anyEst: false } };
 
 // ----------------------------------------------------------------- charts --
 
@@ -144,6 +145,11 @@ function matchesFilter(j, q) {
     .some(v => String(v ?? "").toLowerCase().includes(q));
 }
 
+/** True for a workstation read through tmux; false until the config has loaded. */
+function isTmux(cluster) {
+  return (S.cfg?.clusters || []).some(c => c.name === cluster && c.kind === "tmux");
+}
+
 function renderJobs(d) {
   const order = { R: 0, CG: 1, PD: 2 };
   const q = S.filter.trim().toLowerCase();
@@ -154,13 +160,13 @@ function renderJobs(d) {
   const cols = [
     { label: "host", get: r => `<span class="dim">${esc(r.cluster)}</span>` },
     { label: "jobid", get: r => esc(r.jid) },
-    { label: "name", get: r => `<span class="trunc" style="display:inline-block">${esc(r.name)}</span>` },
+    { label: "name", get: r => esc(r.name) },
     { label: "st", get: r => `<span class="${r.state}">${esc(r.state)}</span>` },
+    { label: "partition", get: r => `<span class="dim">${esc(r.partition)}</span>` },
     { label: "elapsed", get: r => `<span class="dim">${esc(r.elapsed)}</span>` },
     { label: "left", cls: r => r.minutes_left != null && r.minutes_left < 30 ? "bad" : "dim",
       get: r => esc(r.timeleft) },
-    { label: "gpu", get: r => `<span class="dim trunc" style="display:inline-block">`
-        + `${esc(shortGpu(r.gpu_name))}</span>` },
+    { label: "gpu", get: r => `<span class="dim">${esc(shortGpu(r.gpu_name))}</span>` },
     { label: "gpu mem", num: true, get: r => r.gpu
         ? `<span class="dim">${r.gpu[0]}/${r.gpu[1]}</span>` : "" },
     { label: "util", num: true, cls: r => r.gpu ? utilClass(r.gpu[2]) : "faint",
@@ -174,7 +180,9 @@ function renderJobs(d) {
     { label: "loss", get: r => spark(r.series, cssVar("--mag")) },
     { label: "log age", num: true, cls: r => r.log_age_min > 20 ? "bad" : "dim",
       get: r => r.log_age_min == null ? "" : fmtMin(r.log_age_min) },
-    { label: "node / reason", get: r => `<span class="dim">${esc(r.node || r.reason)}</span>` },
+    // A tmux row's node is only its session name again, which "partition" shows.
+    { label: "node / reason", get: r => isTmux(r.cluster) ? ""
+        : `<span class="dim">${esc(r.node || r.reason)}</span>` },
   ];
 
   $("job-count").textContent = q ? `(${jobs.length} of ${d.jobs.length})` : "";
@@ -679,29 +687,29 @@ function naCard(title, why) {
   return c;
 }
 
-/** One power block for every gpu-polled host: each one's draw, and the sum. */
-function powerSummaryCard(cls, liveBy, byCluster) {
-  const c = el("div", "card wide");
-  c.appendChild(el("h2", null, "power"));
+/** Full scale of the power gauge. Above it the needle pegs; the figure does not. */
+const GAUGE_MAX_W = 3000;
 
-  const stats = el("div", "stats");
-  const stat = (label, value, cls) => {
-    const w = el("div"), st = el("div", "stat");
+/** Live half of the power card: the gauge and one figure per gpu-polled host. */
+function renderPowerNow() {
+  const cls = (S.cfg?.clusters || []).filter(cl => cl.gpu !== false);
+  const liveBy = Object.fromEntries((S.live?.clusters || []).map(c => [c.name, c]));
+  const stats = $("power-stats");
+  stats.innerHTML = "";
+  const stat = (label, value, cls, lead) => {
+    const w = el("div"), st = el("div", lead ? "stat lead" : "stat");
     st.appendChild(el("b", cls, value));
     w.appendChild(st); w.appendChild(el("div", "dim", label));
     stats.appendChild(w);
   };
 
-  // Measured and estimated are never added together — TDP x util reads low on
-  // an idle card, so a mixed total would quietly understate the draw. The total
-  // sums whatever each host reported and says so when the kinds differ.
-  let total = null, anyEst = false, anyMeasured = false, nodeScoped = 0;
-  let kwh = 0, dollars = 0;
-
-  cls.filter(cl => cl.gpu !== false).forEach(cl => {
-    const live = liveBy[cl.name], en = byCluster[cl.name];
-    const measured = live?.watts, est = live?.est_watts;
-    const cpu = live?.cpu_watts;
+  // Measured and estimated are never added together silently — TDP x util reads
+  // low on an idle card. The total sums whatever each host reported and says so
+  // when the kinds differ.
+  let total = null, anyEst = false, anyMeasured = false;
+  cls.forEach(cl => {
+    const live = liveBy[cl.name];
+    const measured = live?.watts, est = live?.est_watts, cpu = live?.cpu_watts;
     const gpuNow = measured != null ? measured : est;
     const now = gpuNow != null || cpu != null ? (gpuNow || 0) + (cpu || 0) : null;
     if (now != null) {
@@ -709,41 +717,94 @@ function powerSummaryCard(cls, liveBy, byCluster) {
       if (measured != null || (gpuNow == null && cpu != null)) anyMeasured = true;
       if (measured == null && gpuNow != null) anyEst = true;
     }
-    const tag = now == null ? "" : cpu != null ? " (gpu+cpu)" : measured != null ? "" : " (est)";
+    const tag = now == null ? "" : cpu != null ? " (gpu+cpu)" : measured == null ? " (est)"
+      : cl.kind === "tmux" ? " (gpu only)" : "";
     stat(cl.name + tag, fmtW(now),
          now == null ? "faint" : measured != null || gpuNow == null ? "good" : "warn");
-    if (en) {
-      kwh += en.kwh || en.est_kwh || 0;
-      dollars += en.dollars || 0;
-      nodeScoped += en.node_scoped || 0;
-    }
   });
+  stat(anyEst && anyMeasured ? "total (partly estimated)" : anyEst ? "total (estimated)" : "total now",
+       fmtW(total), total == null ? "faint" : anyEst ? "warn" : "good", true);
 
-  const tot = el("div"), tb = el("div", "stat lead");
-  tb.appendChild(el("b", total == null ? "faint" : anyEst && anyMeasured ? "warn"
-                                                 : anyEst ? "warn" : "good",
-                    fmtW(total)));
-  tot.appendChild(tb);
-  tot.appendChild(el("div", "dim", anyEst && anyMeasured ? "total (partly estimated)"
-                                 : anyEst ? "total (estimated)" : "total now"));
-  stats.appendChild(tot);
-  c.appendChild(stats);
+  window.PowerGauge?.set(total, GAUGE_MAX_W);
+  S.pw.anyEst = anyEst;
+}
 
-  const foot = el("div", "dim");
-  foot.style.marginTop = "8px";
-  foot.textContent = `${kwh.toFixed(2)} kWh (GPU only) over the last ${S.clDays}d`
-    + ` — $${dollars.toFixed(2)} at $${S.cfg?.price_per_kwh ?? 0.12}/kWh`;
-  c.appendChild(foot);
+/** Put an empty point into every stretch longer than `maxGap` seconds, so the
+    chart shows a hole there instead of a line nobody measured. */
+function breakGaps(h, maxGap) {
+  const out = { ...h, ts: [], total: [], clusters: {} };
+  const names = Object.keys(h.clusters);
+  names.forEach(n => { out.clusters[n] = []; });
+  h.ts.forEach((t, i) => {
+    if (i && t - h.ts[i - 1] > maxGap) {
+      out.ts.push(h.ts[i - 1] + 1); out.total.push(null);
+      names.forEach(n => out.clusters[n].push(null));
+    }
+    out.ts.push(t); out.total.push(h.total[i]);
+    names.forEach(n => out.clusters[n].push(h.clusters[n][i]));
+  });
+  return out;
+}
 
-  if (anyEst)
-    c.appendChild(el("div", "dim",
-      "estimated figures come from board TDP x utilization — they read low on "
-      + "an idle card, which still draws 40-60 W"));
-  if (nodeScoped)
-    c.appendChild(el("div", "warn",
-      `${nodeScoped} job(s) read power off the whole node, not just their own `
-      + "cards — those figures are an upper bound"));
-  return c;
+/** History half. Refetched at most once a minute; `force` on a range change. */
+async function loadPower(force) {
+  renderPowerNow();
+  const days = S.pw.days;
+  if (!force && Date.now() - S.pw.at < 60000) return;
+  S.pw.at = Date.now();
+  const bucket = days < 0.25 ? 60 : days < 1 ? 120 : days <= 1 ? 300 : days <= 7 ? 1800 : 7200;
+  try {
+    const [hist, en] = await Promise.all([
+      getJSON(`/api/power_history?days=${days}&bucket=${bucket}`),
+      getJSON(`/api/energy?days=${days}`),
+    ]);
+    if (days !== S.pw.days) return;      // a newer range click owns the panel
+    S.pw.hist = breakGaps(hist, 3 * bucket); S.pw.en = en;
+    renderPowerNow();
+    drawPower();
+  } catch (e) {
+    S.pw.at = 0;
+    $("power-energy").textContent = "history unavailable: " + e.message;
+  }
+}
+
+function drawPower() {
+  const { hist, en, days } = S.pw;
+  if (!hist || S.tab !== "overview") return;
+  const names = Object.keys(hist.clusters).sort();
+  if (!hist.ts.length) {
+    // Leave no stale chart behind: draw() keys on the node it owns.
+    if (S.charts.power) { S.charts.power.u.destroy(); delete S.charts.power; }
+    $("chart-power").innerHTML = '<div class="empty">no power samples in this window</div>';
+  } else {
+    const pal = PALETTE(), val = (u, v) => v == null ? "—" : fmtW(v);
+    const opts = chartOpts("power (W)", [{},
+      { label: "total", stroke: cssVar("--yellow"), width: 2, value: val,
+        fill: `color-mix(in srgb, ${cssVar("--yellow")} 14%, transparent)` },
+      ...names.map((n, i) => ({ label: n, stroke: pal[i % 4], width: 1.2, value: val }))]);
+    opts.scales = { y: { range: (u, lo, hi) => [0, Math.max(100, (hi || 0) * 1.08)] } };
+    draw("power", $("chart-power"), opts,
+         [hist.ts, hist.total, ...names.map(n => hist.clusters[n])]);
+  }
+
+  const cs = en.clusters || [], sum = (f) => cs.reduce((a, c) => a + (f(c) || 0), 0);
+  $("power-energy").textContent =
+    `${sum(c => c.kwh || c.est_kwh).toFixed(2)} kWh (GPU only) over the last `
+    + `${days < 1 ? Math.round(days * 24) + "h" : days + "d"} — $${sum(c => c.dollars).toFixed(2)}`
+    + ` at $${en.price_per_kwh}/kWh`;
+
+  const nodeScoped = sum(c => c.node_scoped), notes = [];
+  const day = (t) => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric",
+                                                            hour: "numeric", minute: "2-digit" });
+  (S.cfg?.clusters || []).filter(c => c.kind === "tmux").forEach(c => {
+    const t = hist.cpu_since?.[c.name];
+    if (!t) notes.push(`${c.name} is GPU only: its CPU power sensor is not readable`);
+    else if (hist.ts.length && t > hist.ts[0])
+      notes.push(`${c.name} includes CPU power from ${day(t)}; earlier points are GPU only`);
+  });
+  if (S.pw.anyEst) notes.push("estimated figures come from board TDP x utilization, and read low on an idle card");
+  if (nodeScoped) notes.push(`${nodeScoped} job(s) read power off the whole node, so those figures are an upper bound`);
+  $("power-notes").textContent = notes.join(" · ");
 }
 
 async function loadClusters() {
@@ -759,14 +820,7 @@ async function loadClusters() {
 
 async function renderClusters() {
   if (!S.cfg) S.cfg = await getJSON("/api/config");
-  const days = S.clDays;
-  const bucket = days <= 1 ? 300 : days <= 7 ? 1800 : 7200;
-  const [stats, en] = await Promise.all([
-    getJSON(`/api/clusters?days=${days}&bucket=${bucket}`),
-    getJSON(`/api/energy?days=${days}`),
-  ]);
-  const byCluster = Object.fromEntries((en.clusters || []).map(c => [c.cluster, c]));
-  const liveBy = Object.fromEntries((S.live?.clusters || []).map(c => [c.name, c]));
+  const stats = await getJSON("/api/clusters?days=1&bucket=300");
 
   const wrap = $("cluster-cards");
   wrap.innerHTML = "";
@@ -774,8 +828,6 @@ async function renderClusters() {
   const cls = S.cfg.clusters || [];
   if (cls.length && typeof cls[0] !== "object")
     throw new Error("/api/config returned cluster names without kind or gpu");
-
-  wrap.appendChild(powerSummaryCard(cls, liveBy, byCluster));
 
   cls.forEach(cl => {
     const name = cl.name, st = stats[name];
@@ -817,8 +869,7 @@ async function renderClusters() {
     }
   });
 
-  $("cl-note").textContent = en.clusters?.length
-    ? `energy priced at $${en.price_per_kwh}/kWh` : "";
+  $("cl-note").textContent = "";
 }
 
 // -------------------------------------------------------------- queue tab --
@@ -852,6 +903,7 @@ function switchTab(name) {
     $("tab-" + t).hidden = t !== name);
   try { window.Town?.setActive(name === "town"); } catch (e) { console.error(e); }
   writeHash();
+  if (name === "overview" && S.live) { drawPower(); loadPower(); }
   if (name === "usage") loadUsage();
   if (name === "clusters") loadClusters();
   if (name === "compare") loadCompare();
@@ -954,15 +1006,15 @@ $("refresh").onclick = () => fetch("/api/refresh", { method: "POST" });
   $("util-range").appendChild(b);
 });
 
-[[0.25, "6h"], [1, "24h"], [7, "7d"], [30, "30d"]].forEach(([d, label]) => {
+[[1 / 24, "1h"], [0.25, "6h"], [1, "24h"], [7, "7d"], [30, "30d"]].forEach(([d, label]) => {
   const b = el("button", d === 1 ? "active" : "", label);
   b.onclick = () => {
-    S.clDays = d;
-    document.querySelectorAll("#cl-range button").forEach(x => x.classList.remove("active"));
+    S.pw.days = d;
+    document.querySelectorAll("#power-range button").forEach(x => x.classList.remove("active"));
     b.classList.add("active");
-    loadClusters();
+    loadPower(true);
   };
-  $("cl-range").appendChild(b);
+  $("power-range").appendChild(b);
 });
 
 // ------------------------------------------------------------------ live ---
@@ -973,6 +1025,7 @@ function apply(d) {
   renderJobs(d);
   renderAlerts(d.alerts, $("alerts-live"), true);
   if (S.sel) selectJob(S.sel.cluster, S.sel.jid);
+  if (S.tab === "overview") loadPower();
   if (S.tab === "usage") loadUsage();
   if (S.tab === "clusters") loadClusters();
   try { window.Town?.update(d); } catch (e) { console.error(e); }
@@ -984,7 +1037,10 @@ function connect() {
   es.onerror = () => { $("dot").className = "stale"; };
 }
 
-fetch("/api/live").then(r => r.json()).then(d => { if (d.ts) apply(d); })
+// Config first, because the jobs table needs each host's kind. The page still
+// works without it, so a failure here must not stop the live data.
+getJSON("/api/config").then(c => { S.cfg = c; }).catch(e => console.error(e))
+  .then(() => fetch("/api/live")).then(r => r.json()).then(d => { if (d.ts) apply(d); })
   .then(readHash).finally(connect);
 setInterval(() => { if (S.live) $("updated").textContent = "updated " + ago(S.live.ts); }, 5000);
 addEventListener("resize", () => {

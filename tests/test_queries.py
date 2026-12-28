@@ -320,6 +320,67 @@ def test_a_job_with_no_power_reading_is_left_out(conn, now):
     assert not [r for r in queries.energy(conn, days=1)["jobs"] if r["jid"] == "e5"]
 
 
+# ----------------------------------------------------------- power_history --
+
+def test_power_history_is_draw_at_once_and_sums_hosts(conn, now):
+    bucket = 300
+    base = (now - 900) // bucket * bucket
+    n = bucket // INTERVAL
+    seed_samples(conn, "gaivi", "1", base, n, power_w=300, power_est_w=999)
+    seed_samples(conn, "gaivi", "2", base, n, power_w=200)
+    seed_samples(conn, "wrx80", "3", base, n, power_w=100)
+
+    out = queries.power_history(conn, days=1, bucket_s=bucket)
+    assert out["ts"] == [base]
+    assert out["clusters"] == {"gaivi": [500.0], "wrx80": [100.0]}
+    assert out["total"] == [600.0]
+
+
+def test_power_history_averages_over_polls_without_a_card_in_use(conn, now):
+    bucket = 300
+    base = (now - 900) // bucket * bucket
+    n = bucket // INTERVAL
+    seed_samples(conn, "wrx80", "idle", base, n - n % 2)
+    seed_samples(conn, "wrx80", "gpu", base, n // 2, power_w=400)
+    seed_samples(conn, "strix", "cpu", base, n)
+
+    out = queries.power_history(conn, days=1, bucket_s=bucket)
+    # Half the polls (n is odd or even alike) had the card at 400 W.
+    assert out["total"] == [200.0]
+    assert "strix" not in out["clusters"]
+
+
+def test_power_history_uses_the_estimate_only_when_nothing_was_measured(conn, now):
+    base = (now - 900) // 300 * 300
+    seed_samples(conn, "gaivi", "1", base, 300 // INTERVAL, power_est_w=250)
+    assert queries.power_history(conn, days=1)["clusters"]["gaivi"] == [250.0]
+
+
+def test_power_history_weights_the_rollup_by_time_held(conn, now):
+    day = (now - 10 * 86400) // 7200 * 7200
+    for hour, jid, dt, w in ((day, "a", 3600, 400), (day + 3600, "a", 1800, 400)):
+        conn.execute("INSERT INTO samples_hourly (hour,cluster,jid,n,dt_s,power_w) "
+                     "VALUES (?,'gaivi',?,180,?,?)", (hour, jid, dt, w))
+    conn.commit()
+    assert queries.power_history(conn, days=30, bucket_s=7200)["total"] == [300.0]
+    assert queries.power_history(conn, days=30, bucket_s=1800)["total"] == [400.0, 200.0]
+
+
+def test_power_history_prefers_the_whole_host(conn, now):
+    """The box's own reading replaces the job sum, and a CPU sensor that only
+    answered for part of the bucket is averaged over the part it answered."""
+    base = (now - 900) // 300 * 300
+    seed_samples(conn, "wrx80", "1", base, 15, power_w=300)
+    seed_samples(conn, "gaivi", "2", base, 15, power_w=1000)
+    for i, cpu in enumerate((None, 80, 120)):
+        conn.execute("INSERT INTO host_power (ts,cluster,gpu_w,cpu_w) VALUES (?,'wrx80',?,?)",
+                     (base + i * 20, 320, cpu))
+    out = queries.power_history(conn, days=1, bucket_s=300)
+    assert out["clusters"] == {"gaivi": [1000.0], "wrx80": [420.0]}
+    assert out["total"] == [1420.0]
+    assert out["cpu_since"] == {"wrx80": base + 20}
+
+
 # ------------------------------------------------------- memory efficiency --
 
 def test_mem_units_parse():

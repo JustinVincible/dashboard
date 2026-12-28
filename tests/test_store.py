@@ -187,3 +187,16 @@ def test_rolling_up_twice_does_not_inflate_the_sample_count(conn):
     rows = conn.execute("SELECT * FROM cluster_samples").fetchall()
     assert len(rows) == 1
     assert rows[0]["n"] == 3 and rows[0]["running"] == 22
+
+
+def test_host_power_is_stored_and_rolls_up_by_sensor(conn, now):
+    from collector import Snapshot
+    old = (now - 5 * 86400) // 3600 * 3600
+    for i, (g, c) in enumerate(((100.0, None), (200.0, 60.0), (300.0, 80.0))):
+        store.write_snapshot(conn, Snapshot("wrx80", True, remote_now=old + i * 20,
+                                            gpu_watts=g, cpu_watts=c))
+    store.write_snapshot(conn, Snapshot("gaivi", True, remote_now=old))   # reports neither
+    for _ in range(2):      # a second pass must leave the folded row as it is
+        store.rollup(conn)
+        rows = [tuple(r) for r in conn.execute("SELECT ts,cluster,gpu_w,cpu_w,n FROM host_power")]
+        assert rows == [(old, "wrx80", 200.0, 70.0, 3)]

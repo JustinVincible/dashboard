@@ -38,12 +38,20 @@ nav button { border:none; border-bottom:2px solid transparent; border-radius:0;
              padding:6px 12px; color:var(--dim); background:none; }
 nav button.active { color:var(--fg); border-bottom-color:var(--blue); }
 
-main { padding:16px; max-width:1500px; }
+main { padding:16px; }
+main > section { max-width:1468px; }
 section[hidden] { display:none; }
 .grid { display:grid; gap:14px; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); }
 .card { background:var(--panel); border:1px solid var(--border); border-radius:8px;
         padding:12px 14px; overflow:hidden; }
 .card.wide { grid-column:1/-1; }
+
+/* The jobs card is as wide as its table's text needs: never narrower than the
+   cards below it, never wider than the window. Past that the table scrolls. */
+#tab-overview { max-width:none; }
+#tab-overview .card { max-width:1468px; }
+#tab-overview #jobs-card { width:max-content; min-width:min(100%, 1468px); max-width:100%; }
+#jobtable { overflow-x:auto; }
 
 table { width:100%; border-collapse:collapse; font-size:12px; }
 th { text-align:left; color:var(--dim); font-weight:600; padding:4px 8px 6px;
@@ -129,9 +137,9 @@ svg.spark { display:block; }
   .spacer { display:none; }
   nav { padding:6px 8px 0; overflow-x:auto; }
   nav button { padding:6px 9px; }
-  .grid { grid-template-columns:1fr; gap:10px; }
+  .grid { grid-template-columns:minmax(0,1fr); gap:10px; }
   .card { padding:10px; }
-  #jobtable, #waste-table, #waits, #finished, #memeff,
+  #waste-table, #waits, #finished, #memeff,
   .scroll-x { overflow-x:auto; }
   .gantt .lbl { width:110px; }
   .stat b { font-size:16px; }
@@ -156,6 +164,13 @@ svg.spark { display:block; }
             border-radius:6px; padding:5px 9px; font:11px/1.45 var(--mono);
             box-shadow:0 2px 8px rgba(0,0,0,.25); }
 #town-tip[hidden] { display:none; }
+
+.power-row { display:flex; gap:20px; flex-wrap:wrap; align-items:flex-start; }
+#power-gauge { width:300px; max-width:100%; aspect-ratio:300/236; flex:none; border-radius:10px; }
+.power-main { flex:1 1 320px; min-width:0; }
+.power-bar { margin:10px 0 4px; }
+#chart-power { height:auto; min-height:190px; }  /* title and legend sit outside uPlot's height */
+#power-notes:not(:empty) { margin-top:8px; }
 
 pre.log.tall { max-height:420px; overflow-y:auto; }
 button[disabled] { opacity:.5; cursor:default; }

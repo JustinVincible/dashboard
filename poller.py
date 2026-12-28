@@ -110,7 +110,10 @@ class Poller:
                           "running": sum(1 for j in s.jobs if j.state == "R"),
                           "pending": sum(1 for j in s.jobs if j.state == "PD"),
                           "total": len(s.jobs),
-                          "watts": watts(s), "est_watts": watts(s, 5),
+                          # The whole box where it is known; job sums miss idle
+                          # cards and count a card two jobs share twice.
+                          "watts": s.gpu_watts if s.gpu_watts is not None else watts(s),
+                          "est_watts": watts(s, 5),
                           "cpu_watts": s.cpu_watts,
                           "cluster_stats": s.cluster_stats.get("ALL")}
                          for s in snaps],

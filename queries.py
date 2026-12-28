@@ -363,6 +363,72 @@ def alert_history(conn, days: float = 14, limit: int = 200) -> list:
 
 # ------------------------------------------------------------- energy ----
 
+def power_history(conn, days: float = 1, bucket_s: int = 300) -> dict:
+    """Mean draw per cluster and summed, bucketed, on one shared time axis.
+
+    A workstation's bucket comes from host_power, its whole box, where that was
+    recorded. Everything else is the GPU draw of the jobs seen running: all of
+    a Slurm cluster, and a workstation before host_power existed.
+
+    The divisor is every poll of the cluster in the bucket, not only the polls
+    that carried a wattage, so a card busy for half the bucket reads as half its
+    draw. A cluster falls back to its TDP estimate only in a bucket where nothing
+    was measured, the same choice the live panel makes. A bucket with neither is
+    None rather than 0: an idle host and a failed probe look alike here.
+
+    `cpu_since` gives, per host, the first CPU reading on record.
+    """
+    bucket_s = max(1, bucket_s)
+    since = _since(days)
+    acc: dict = {}
+
+    def pick(measured, est):
+        return measured if measured is not None else est
+
+    # The backfill can write a job twice at one timestamp, hence the DISTINCT.
+    for r in conn.execute(
+        "SELECT cluster, b, SUM(power_w)/COUNT(DISTINCT ts) AS w, "
+        "       SUM(power_est_w)/COUNT(DISTINCT ts) AS est FROM ("
+        "  SELECT DISTINCT cluster, ts/? AS b, ts, jid, power_w, power_est_w"
+        "    FROM samples WHERE ts>=?) "
+        "GROUP BY cluster, b", (bucket_s, since)).fetchall():
+        w = pick(r["w"], r["est"])
+        if w is not None:
+            acc[(r["cluster"], r["b"] * bucket_s)] = w
+
+    # Hourly rows hold a job's mean draw and the seconds it was seen, so their
+    # product over the bucket's length is its share of the bucket's mean.
+    span = max(3600, bucket_s)
+    for r in conn.execute(
+        "SELECT cluster, hour/? AS b, SUM(dt_s * power_w)/? AS w, "
+        "       SUM(dt_s * power_est_w)/? AS est "
+        "FROM samples_hourly WHERE hour>=? GROUP BY cluster, b",
+        (bucket_s, float(span), float(span), since)).fetchall():
+        w = pick(r["w"], r["est"])
+        if w is not None:
+            acc.setdefault((r["cluster"], r["b"] * bucket_s), w)
+
+    # GPU and CPU average apart: a sensor missing for part of a bucket should
+    # not drag the other one down.
+    for r in conn.execute(
+        "SELECT cluster, ts/? AS b, "
+        "  SUM(gpu_w*n)/SUM(CASE WHEN gpu_w IS NOT NULL THEN n END) AS g, "
+        "  SUM(cpu_w*n)/SUM(CASE WHEN cpu_w IS NOT NULL THEN n END) AS c "
+        "FROM host_power WHERE ts>=? GROUP BY cluster, b", (bucket_s, since)).fetchall():
+        acc[(r["cluster"], r["b"] * bucket_s)] = (r["g"] or 0) + (r["c"] or 0)
+    cpu_since = {r["cluster"]: r["t"] for r in conn.execute(
+        "SELECT cluster, MIN(ts) AS t FROM host_power WHERE cpu_w IS NOT NULL "
+        "GROUP BY cluster").fetchall()}
+
+    ts = sorted({t for _, t in acc})
+    names = sorted({c for c, _ in acc})
+    clusters = {c: [None if (v := acc.get((c, t))) is None else round(v, 1) for t in ts]
+                for c in names}
+    total = [round(sum(acc.get((c, t), 0) for c in names), 1) for t in ts]
+    return {"ts": ts, "total": total, "clusters": clusters, "cpu_since": cpu_since}
+
+
+
 def energy(conn, days: float = 7, price_per_kwh: float = 0.12) -> dict:
     """Energy drawn by GPUs, per cluster and per job.
 

@@ -363,6 +363,9 @@ def alert_history(conn, days: float = 14, limit: int = 200) -> list:
 
 # ------------------------------------------------------------- energy ----
 
+HOLD_S = 60     # longest a host's last reading stands in for a late one
+
+
 def power_history(conn, days: float = 1, bucket_s: int = 300) -> dict:
     """Mean draw per cluster and summed, bucketed, on one shared time axis.
 
@@ -422,6 +425,16 @@ def power_history(conn, days: float = 1, bucket_s: int = 300) -> dict:
 
     ts = sorted({t for _, t in acc})
     names = sorted({c for c, _ in acc})
+    # Hosts answer seconds apart, so buckets near the poll interval leave some
+    # without a given host and the total would dip. Hold its last value briefly.
+    if bucket_s < 60:
+        for c in names:
+            seen = None
+            for t in ts:
+                if (c, t) in acc:
+                    seen = t
+                elif seen is not None and t - seen <= HOLD_S:
+                    acc[(c, t)] = acc[(c, seen)]
     clusters = {c: [None if (v := acc.get((c, t))) is None else round(v, 1) for t in ts]
                 for c in names}
     total = [round(sum(acc.get((c, t), 0) for c in names), 1) for t in ts]

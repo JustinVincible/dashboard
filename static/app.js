@@ -746,20 +746,21 @@ function breakGaps(h, maxGap) {
   return out;
 }
 
-/** History half. Refetched at most once a minute; `force` on a range change. */
+/** History half. Refetched every tick on 1h, else at most once a minute; `force` on a range change. */
 async function loadPower(force) {
   renderPowerNow();
   const days = S.pw.days;
-  if (!force && Date.now() - S.pw.at < 60000) return;
+  const perTick = days < 0.25;           // the 1h view plots every poll
+  if (!force && !perTick && Date.now() - S.pw.at < 60000) return;
   S.pw.at = Date.now();
-  const bucket = days < 0.25 ? 60 : days < 1 ? 120 : days <= 1 ? 300 : days <= 7 ? 1800 : 7200;
+  const bucket = perTick ? S.cfg?.interval || 20 : days < 1 ? 120 : days <= 1 ? 300 : days <= 7 ? 1800 : 7200;
   try {
     const [hist, en] = await Promise.all([
       getJSON(`/api/power_history?days=${days}&bucket=${bucket}`),
       getJSON(`/api/energy?days=${days}`),
     ]);
     if (days !== S.pw.days) return;      // a newer range click owns the panel
-    S.pw.hist = breakGaps(hist, 3 * bucket); S.pw.en = en;
+    S.pw.hist = breakGaps(hist, Math.max(180, 3 * bucket)); S.pw.en = en;
     renderPowerNow();
     drawPower();
   } catch (e) {

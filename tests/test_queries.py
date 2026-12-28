@@ -381,6 +381,18 @@ def test_power_history_prefers_the_whole_host(conn, now):
     assert out["cpu_since"] == {"wrx80": base + 20}
 
 
+def test_power_history_per_tick_holds_a_late_host_but_not_a_lost_one(conn, now):
+    base = (now - 900) // 20 * 20
+    seed_samples(conn, "gaivi", "1", base, 8, power_w=1000)
+    for off in (0, 40):                       # misses the tick between
+        conn.execute("INSERT INTO host_power (ts,cluster,gpu_w) VALUES (?,'wrx80',300)",
+                     (base + off,))
+    out = queries.power_history(conn, days=1, bucket_s=20)
+    # Last seen at +40, held to +100, then gone.
+    assert out["clusters"]["wrx80"] == [300.0] * 6 + [None] * 2
+    assert out["total"] == [1300.0] * 6 + [1000.0] * 2
+
+
 # ------------------------------------------------------- memory efficiency --
 
 def test_mem_units_parse():

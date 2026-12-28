@@ -121,7 +121,7 @@ ssh -N -L 8787:localhost:8787 macmini
 
 | Tab | What it answers |
 |---|---|
-| overview | What is running right now. Filter by name, jobid, partition, or node; the loss column carries a sparkline so trend shows without a click. The power card on top shows every GPU-polled host's live draw on a gauge, which sparks from 40% of its scale and burns from 70%, beside a chart of GPU power over time. |
+| overview | What is running right now. Filter by name, jobid, partition, or node; the loss column carries a sparkline so trend shows without a click. The power card on top shows every GPU-polled host's live draw on a gauge, which sparks from 40% of its scale burns from 70%, and melts down past the end, beside a chart of GPU power over time. |
 | usage | Whether you are using the compute you are entitled to, where the GPU-hours went, what fraction ran idle, how long the queue makes you wait, and how much memory each finished job asked for against what it peaked at. |
 | clusters | How busy each machine is for everyone, not just you. Queue depth and free GPUs per partition, node states, and the GPU model inventory. |
 | compare | Loss curves for several runs on one step axis. Runs of different lengths and start times line up, which is what reading a sweep needs. |
